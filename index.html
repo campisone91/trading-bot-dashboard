@@ -136,6 +136,68 @@
       cursor: pointer;
     }
     button:hover { opacity: 0.9; }
+    .btn-ghost {
+      background: #1a2436;
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .login-overlay {
+      position: fixed;
+      inset: 0;
+      background: var(--bg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 100;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 380px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 24px;
+    }
+    .login-card h2 {
+      font-size: 1.2rem;
+      margin-bottom: 6px;
+    }
+    .login-field {
+      margin-top: 14px;
+    }
+    .login-field label {
+      display: block;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    .login-field input {
+      width: 100%;
+      background: #0f1520;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      color: var(--text);
+      font-size: 0.95rem;
+      outline: none;
+    }
+    .login-field input:focus {
+      border-color: var(--blue);
+    }
+    .login-error {
+      color: var(--red);
+      font-size: 0.82rem;
+      margin-top: 10px;
+      min-height: 18px;
+    }
+    .login-submit {
+      width: 100%;
+      margin-top: 12px;
+      padding: 10px 14px;
+      font-size: 0.95rem;
+    }
+    .hidden { display: none !important; }
     .chart-wrap {
       position: relative;
       width: 100%;
@@ -195,14 +257,33 @@
   </style>
 </head>
 <body>
+  <div id="login-overlay" class="login-overlay hidden">
+    <form id="login-form" class="login-card" onsubmit="submitLogin(event)">
+      <h2>Accesso Dashboard</h2>
+      <div class="sub">Bybit Demo BTCUSDT — Supabase Monitor</div>
+      <div class="login-field">
+        <label for="login-user">Utente</label>
+        <input id="login-user" name="username" type="text" autocomplete="username" required />
+      </div>
+      <div class="login-field">
+        <label for="login-pass">Password</label>
+        <input id="login-pass" name="password" type="password" autocomplete="current-password" required />
+      </div>
+      <div id="login-error" class="login-error"></div>
+      <button type="submit" id="login-btn" class="login-submit">Accedi</button>
+    </form>
+  </div>
+
+  <div id="app" class="hidden">
   <header>
     <div>
       <h1>Bybit Demo BTCUSDT — Supabase Monitor</h1>
       <div class="sub" id="updated">Caricamento dati...</div>
     </div>
-    <div style="display:flex;gap:8px;align-items:center;">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <span class="pill" id="conn-pill">Live 15s</span>
       <button onclick="loadData()">Aggiorna</button>
+      <button class="btn-ghost" onclick="logout()">Esci</button>
     </div>
   </header>
 
@@ -251,11 +332,68 @@
       </table>
     </div>
   </div>
+  </div>
 
   <script>
-    const API_URL = (location.hostname === "127.0.0.1" || location.hostname === "localhost")
-      ? "/api/status"
-      : "https://nhwlsijmgmtbnydlrjvt.supabase.co/functions/v1/dashboard-api";
+    const API_URL = "https://nhwlsijmgmtbnydlrjvt.supabase.co/functions/v1/dashboard-api";
+    const TOKEN_KEY = "trading_dash_token";
+    let refreshTimer = null;
+
+    function getToken() {
+      try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; }
+    }
+    function setToken(t) {
+      try {
+        if (t) localStorage.setItem(TOKEN_KEY, t);
+        else localStorage.removeItem(TOKEN_KEY);
+      } catch {}
+    }
+    function showLogin(msg = "") {
+      document.getElementById("login-overlay").classList.remove("hidden");
+      document.getElementById("app").classList.add("hidden");
+      document.getElementById("login-error").textContent = msg;
+      if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+    }
+    function showApp() {
+      document.getElementById("login-overlay").classList.add("hidden");
+      document.getElementById("app").classList.remove("hidden");
+      if (!refreshTimer) refreshTimer = setInterval(loadData, 15000);
+    }
+    function logout() {
+      setToken("");
+      document.getElementById("login-pass").value = "";
+      showLogin("");
+    }
+    async function submitLogin(ev) {
+      ev.preventDefault();
+      const btn = document.getElementById("login-btn");
+      const errEl = document.getElementById("login-error");
+      errEl.textContent = "";
+      btn.disabled = true;
+      btn.textContent = "Verifica...";
+      try {
+        const username = document.getElementById("login-user").value.trim();
+        const password = document.getElementById("login-pass").value;
+        const res = await fetch(API_URL + "?action=login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.token) {
+          errEl.textContent = data.error || "Credenziali non valide";
+          return;
+        }
+        setToken(data.token);
+        showApp();
+        await loadData();
+      } catch {
+        errEl.textContent = "Errore di connessione";
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Accedi";
+      }
+    }
     const fmt = (n, d = 2) => Number(n ?? 0).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
     const esc = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
     const seriesVisible = { total: true, spot: false, futures: false };
@@ -599,8 +737,19 @@
     }
 
     async function loadData() {
+      const token = getToken();
+      if (!token) { showLogin(""); return; }
       try {
-        const res = await fetch(API_URL, { cache: "no-store" });
+        const res = await fetch(API_URL, {
+          cache: "no-store",
+          headers: { "Authorization": "Bearer " + token },
+        });
+        if (res.status === 401) {
+          setToken("");
+          showLogin("Sessione scaduta, effettua nuovamente il login.");
+          return;
+        }
+        if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         document.getElementById("updated").textContent = "Ultimo aggiornamento: " + new Date(data.generated_at_utc).toLocaleString("it-IT");
 
@@ -663,8 +812,12 @@
       }
     }
 
-    loadData();
-    setInterval(loadData, 15000);
+    if (getToken()) {
+      showApp();
+      loadData();
+    } else {
+      showLogin("");
+    }
   </script>
 </body>
 </html>
