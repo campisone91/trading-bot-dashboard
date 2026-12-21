@@ -245,6 +245,36 @@
       z-index: 10;
       box-shadow: 0 6px 18px rgba(0,0,0,0.4);
     }
+    .chart-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .chart-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      align-items: center;
+    }
+    .ctrl-btn {
+      background: #0f1520;
+      color: var(--muted);
+      border: 1px solid #232e42;
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 0.74rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .ctrl-btn:hover { color: var(--text); border-color: #3c4d6b; opacity: 1; }
+    .ctrl-btn.active {
+      color: #fff;
+      background: #1f3b68;
+      border-color: var(--blue);
+    }
     .chart-meta {
       display: flex;
       flex-wrap: wrap;
@@ -301,10 +331,28 @@
         <button type="button" class="legend-btn" data-series="futures" onclick="toggleSeries('futures')"><span class="dot" style="background:#f59e0b;"></span>Futures</button>
       </div>
     </div>
+    <div class="chart-toolbar">
+      <div class="chart-controls" id="chart-presets">
+        <button type="button" class="ctrl-btn" data-preset="6h" onclick="setChartPreset('6h')">6H</button>
+        <button type="button" class="ctrl-btn" data-preset="1d" onclick="setChartPreset('1d')">1G</button>
+        <button type="button" class="ctrl-btn" data-preset="3d" onclick="setChartPreset('3d')">3G</button>
+        <button type="button" class="ctrl-btn" data-preset="7d" onclick="setChartPreset('7d')">7G</button>
+        <button type="button" class="ctrl-btn" data-preset="30d" onclick="setChartPreset('30d')">30G</button>
+        <button type="button" class="ctrl-btn active" data-preset="all" onclick="setChartPreset('all')">TUTTO</button>
+      </div>
+      <div class="chart-controls">
+        <button type="button" class="ctrl-btn" title="Zoom in" onclick="zoomChart(0.65)">+</button>
+        <button type="button" class="ctrl-btn" title="Zoom out" onclick="zoomChart(1.5)">−</button>
+        <button type="button" class="ctrl-btn" title="Scorri indietro" onclick="panChart(-0.35)">◀</button>
+        <button type="button" class="ctrl-btn" title="Scorri avanti" onclick="panChart(0.35)">▶</button>
+        <button type="button" class="ctrl-btn" onclick="setChartPreset('all')">Reset</button>
+      </div>
+    </div>
     <div class="chart-wrap" id="chart-wrap">
       <div class="sub" style="padding:24px 0;text-align:center;">Caricamento storico...</div>
     </div>
     <div class="chart-meta" id="chart-meta"></div>
+    <div class="sub" style="font-size:0.72rem;margin-top:6px;">Suggerimento: rotella / pinch per zoomare, trascina per navigare nel tempo.</div>
   </div>
   <div class="grid" id="bots"></div>
 
@@ -398,6 +446,104 @@
     const esc = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
     const seriesVisible = { total: true, spot: false, futures: false };
     let lastSeriesData = null;
+    const chartView = { tStart: null, tEnd: null, preset: "all" };
+    const PRESET_MS = { "6h": 6 * 3600e3, "1d": 86400e3, "3d": 3 * 86400e3, "7d": 7 * 86400e3, "30d": 30 * 86400e3 };
+    const dragState = { active: false, startX: 0, startT: 0, endT: 0, fullMin: 0, fullMax: 0, svgWidth: 900, innerW: 822 };
+
+    window.addEventListener("mousemove", (ev) => {
+      if (!dragState.active || !lastSeriesData) return;
+      const dxRatio = (ev.clientX - dragState.startX) / Math.max(1, dragState.svgWidth * (dragState.innerW / 900));
+      const shift = -dxRatio * (dragState.endT - dragState.startT);
+      chartView.tStart = dragState.startT + shift;
+      chartView.tEnd = dragState.endT + shift;
+      chartView.preset = "custom";
+      updatePresetButtons();
+      clampChartView(dragState.fullMin, dragState.fullMax);
+      renderEquityChart(lastSeriesData);
+    });
+    window.addEventListener("mouseup", () => {
+      dragState.active = false;
+    });
+
+    function updatePresetButtons() {
+      document.querySelectorAll("#chart-presets .ctrl-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.preset === chartView.preset);
+      });
+    }
+
+    function clampChartView(fullMin, fullMax) {
+      const fullSpan = Math.max(fullMax - fullMin, 60000);
+      const minSpan = Math.min(fullSpan, 15 * 60000);
+      if (chartView.tStart === null || chartView.tEnd === null) {
+        chartView.tStart = fullMin;
+        chartView.tEnd = fullMax;
+        return;
+      }
+      let span = chartView.tEnd - chartView.tStart;
+      if (span >= fullSpan) {
+        chartView.tStart = fullMin;
+        chartView.tEnd = fullMax;
+        return;
+      }
+      span = Math.max(minSpan, span);
+      if (chartView.tStart < fullMin) {
+        chartView.tStart = fullMin;
+        chartView.tEnd = fullMin + span;
+      }
+      if (chartView.tEnd > fullMax) {
+        chartView.tEnd = fullMax;
+        chartView.tStart = fullMax - span;
+      }
+    }
+
+    function setChartPreset(preset) {
+      chartView.preset = preset;
+      updatePresetButtons();
+      if (!lastSeriesData || !lastSeriesData.points.length) return;
+      const pts = lastSeriesData.points;
+      const fullMin = pts[0].t;
+      const fullMax = pts[pts.length - 1].t;
+      if (preset === "all" || !PRESET_MS[preset]) {
+        chartView.tStart = fullMin;
+        chartView.tEnd = fullMax;
+      } else {
+        chartView.tEnd = fullMax;
+        chartView.tStart = Math.max(fullMin, fullMax - PRESET_MS[preset]);
+      }
+      renderEquityChart(lastSeriesData);
+    }
+
+    function zoomChart(factor, anchorRatio = 0.5) {
+      if (!lastSeriesData || lastSeriesData.points.length < 2) return;
+      const pts = lastSeriesData.points;
+      const fullMin = pts[0].t;
+      const fullMax = pts[pts.length - 1].t;
+      clampChartView(fullMin, fullMax);
+      const curSpan = chartView.tEnd - chartView.tStart;
+      const anchorT = chartView.tStart + curSpan * anchorRatio;
+      const newSpan = Math.max(15 * 60000, Math.min(fullMax - fullMin, curSpan * factor));
+      chartView.tStart = anchorT - newSpan * anchorRatio;
+      chartView.tEnd = chartView.tStart + newSpan;
+      chartView.preset = newSpan >= (fullMax - fullMin) * 0.999 ? "all" : "custom";
+      updatePresetButtons();
+      clampChartView(fullMin, fullMax);
+      renderEquityChart(lastSeriesData);
+    }
+
+    function panChart(fraction) {
+      if (!lastSeriesData || lastSeriesData.points.length < 2) return;
+      const pts = lastSeriesData.points;
+      const fullMin = pts[0].t;
+      const fullMax = pts[pts.length - 1].t;
+      clampChartView(fullMin, fullMax);
+      const shift = (chartView.tEnd - chartView.tStart) * fraction;
+      chartView.tStart += shift;
+      chartView.tEnd += shift;
+      chartView.preset = "custom";
+      updatePresetButtons();
+      clampChartView(fullMin, fullMax);
+      renderEquityChart(lastSeriesData);
+    }
 
     function toggleSeries(name) {
       seriesVisible[name] = !seriesVisible[name];
@@ -457,14 +603,37 @@
       const innerW = W - padL - padR;
       const innerH = H - padT - padB;
 
-      const tMin = points[0].t;
-      const tMax = Math.max(points[points.length - 1].t, tMin + 1);
+      const fullMin = points[0].t;
+      const fullMax = Math.max(points[points.length - 1].t, fullMin + 1);
+      if (chartView.preset === "all" || chartView.tStart === null || chartView.tEnd === null) {
+        chartView.tStart = fullMin;
+        chartView.tEnd = fullMax;
+      } else if (PRESET_MS[chartView.preset]) {
+        chartView.tEnd = fullMax;
+        chartView.tStart = Math.max(fullMin, fullMax - PRESET_MS[chartView.preset]);
+      } else {
+        clampChartView(fullMin, fullMax);
+      }
+
+      const tMin = chartView.tStart;
+      const tMax = Math.max(chartView.tEnd, tMin + 1);
+
+      // Visible subset (with 1 point margin on each side so lines stay connected across clip border)
+      let startIdx = 0;
+      while (startIdx < points.length - 1 && points[startIdx + 1].t < tMin) startIdx++;
+      let endIdx = points.length - 1;
+      while (endIdx > 0 && points[endIdx - 1].t > tMax) endIdx--;
+      const visPts = points.slice(startIdx, endIdx + 1);
+      const inRangePts = points.filter((p) => p.t >= tMin && p.t <= tMax);
+      const statsPts = inRangePts.length ? inRangePts : visPts;
 
       let yVals = [];
-      for (const p of points) {
+      for (const p of statsPts) {
         for (const k of activeKeys) yVals.push(p[k]);
       }
-      if (seriesVisible.total) yVals.push(totalInitial);
+      if (seriesVisible.total && totalInitial >= Math.min(...yVals) * 0.9 && totalInitial <= Math.max(...yVals) * 1.1) {
+        yVals.push(totalInitial);
+      }
       let yMin = Math.min(...yVals);
       let yMax = Math.max(...yVals);
       const span = yMax - yMin;
@@ -488,18 +657,20 @@
 
       const xLabels = [];
       const xSteps = 4;
+      const showYear = (tMax - tMin) > 20 * 86400e3;
       for (let i = 0; i <= xSteps; i++) {
         const t = tMin + ((tMax - tMin) * i) / xSteps;
         const x = xOf(t);
         const d = new Date(t);
-        const label = d.toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit" }) + " " +
+        const dateOpts = showYear ? { day: "2-digit", month: "2-digit", year: "2-digit" } : { day: "2-digit", month: "2-digit" };
+        const label = d.toLocaleDateString("it-IT", dateOpts) + " " +
                       d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
         const anchor = i === 0 ? "start" : i === xSteps ? "end" : "middle";
         xLabels.push('<text x="' + x.toFixed(1) + '" y="' + (H - 10) + '" fill="#8b9bb4" font-size="11" text-anchor="' + anchor + '">' + label + '</text>');
       }
 
       let baseLine = "";
-      if (seriesVisible.total) {
+      if (seriesVisible.total && totalInitial >= yMin && totalInitial <= yMax) {
         const by = yOf(totalInitial);
         baseLine =
           '<line x1="' + padL + '" y1="' + by.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + by.toFixed(1) + '" stroke="#4b5e80" stroke-width="1" stroke-dasharray="4 4" />' +
@@ -509,9 +680,9 @@
       const colorMap = { total: "#3b82f6", spot: "#22c55e", futures: "#f59e0b" };
       const paths = [];
       for (const k of activeKeys) {
-        const dStr = points.map((p, i) => (i === 0 ? "M" : "L") + xOf(p.t).toFixed(1) + "," + yOf(p[k]).toFixed(1)).join(" ");
+        const dStr = visPts.map((p, i) => (i === 0 ? "M" : "L") + xOf(p.t).toFixed(1) + "," + yOf(p[k]).toFixed(1)).join(" ");
         if (k === "total") {
-          const areaStr = dStr + " L" + xOf(points[points.length - 1].t).toFixed(1) + "," + (padT + innerH) + " L" + xOf(points[0].t).toFixed(1) + "," + (padT + innerH) + " Z";
+          const areaStr = dStr + " L" + xOf(visPts[visPts.length - 1].t).toFixed(1) + "," + (padT + innerH) + " L" + xOf(visPts[0].t).toFixed(1) + "," + (padT + innerH) + " Z";
           paths.push('<path d="' + areaStr + '" fill="url(#eqGrad)" />');
         }
         paths.push('<path d="' + dStr + '" fill="none" stroke="' + colorMap[k] + '" stroke-width="' + (k === "total" ? "2.4" : "1.8") + '" stroke-linejoin="round" stroke-linecap="round" />');
@@ -522,16 +693,22 @@
         '<circle cx="' + xOf(lastP.t).toFixed(1) + '" cy="' + yOf(lastP[k]).toFixed(1) + '" r="3.5" fill="' + colorMap[k] + '" stroke="#0b0f17" stroke-width="1.5" />'
       ).join("");
 
+      const isZoomed = (tMax - tMin) < (fullMax - fullMin) * 0.999;
       const svg =
-        '<svg id="eq-svg" viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block;touch-action:none;">' +
-          '<defs><linearGradient id="eqGrad" x1="0" y1="0" x2="0" y2="1">' +
-            '<stop offset="0%" stop-color="#3b82f6" stop-opacity="0.28" />' +
-            '<stop offset="100%" stop-color="#3b82f6" stop-opacity="0.02" />' +
-          '</linearGradient></defs>' +
+        '<svg id="eq-svg" viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block;touch-action:none;cursor:' + (isZoomed ? "grab" : "crosshair") + ';">' +
+          '<defs>' +
+            '<linearGradient id="eqGrad" x1="0" y1="0" x2="0" y2="1">' +
+              '<stop offset="0%" stop-color="#3b82f6" stop-opacity="0.28" />' +
+              '<stop offset="100%" stop-color="#3b82f6" stop-opacity="0.02" />' +
+            '</linearGradient>' +
+            '<clipPath id="eqClip"><rect x="' + padL + '" y="' + padT + '" width="' + innerW + '" height="' + innerH + '" /></clipPath>' +
+          '</defs>' +
           gridLines.join("") +
-          baseLine +
-          paths.join("") +
-          dotSvg +
+          '<g clip-path="url(#eqClip)">' +
+            baseLine +
+            paths.join("") +
+            dotSvg +
+          '</g>' +
           xLabels.join("") +
           '<line id="eq-cross" x1="0" y1="' + padT + '" x2="0" y2="' + (padT + innerH) + '" stroke="#64748b" stroke-width="1" stroke-dasharray="3 3" visibility="hidden" />' +
           '<rect id="eq-hit" x="' + padL + '" y="' + padT + '" width="' + innerW + '" height="' + innerH + '" fill="transparent" />' +
@@ -540,14 +717,14 @@
 
       wrap.innerHTML = svg;
 
-      const minTotal = Math.min(...points.map((p) => p.total));
-      const maxTotal = Math.max(...points.map((p) => p.total));
+      const minTotal = Math.min(...statsPts.map((p) => p.total));
+      const maxTotal = Math.max(...statsPts.map((p) => p.total));
       const startStr = new Date(tMin).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" });
       const endStr = new Date(tMax).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" });
-      rangeEl.textContent = "Da " + startStr + " a " + endStr + " (" + points.length + " punti)";
+      rangeEl.textContent = "Da " + startStr + " a " + endStr + " (" + statsPts.length + "/" + points.length + " punti)";
       metaEl.innerHTML =
-        '<span>Min Totale: <b>$' + fmt(minTotal, 2) + '</b></span>' +
-        '<span>Max Totale: <b>$' + fmt(maxTotal, 2) + '</b></span>' +
+        '<span>Min finestra: <b>$' + fmt(minTotal, 2) + '</b></span>' +
+        '<span>Max finestra: <b>$' + fmt(maxTotal, 2) + '</b></span>' +
         '<span>Attuale: <b>$' + fmt(lastP.total, 2) + '</b></span>';
 
       const svgEl = document.getElementById("eq-svg");
@@ -555,20 +732,28 @@
       const crossEl = document.getElementById("eq-cross");
       const tipEl = document.getElementById("eq-tip");
 
-      const handleMove = (ev) => {
+      let dragging = false;
+      let dragStartX = 0;
+      let dragStartT = 0;
+      let dragEndT = 0;
+      let pinchDist = null;
+      let pinchStartSpan = 0;
+      let pinchAnchorT = 0;
+      let pinchAnchorRatio = 0.5;
+
+      const showTipAt = (clientX) => {
         const rect = svgEl.getBoundingClientRect();
-        const clientX = ev.touches ? ev.touches[0].clientX : ev.clientX;
         const svgX = ((clientX - rect.left) / rect.width) * W;
         const ratio = Math.max(0, Math.min(1, (svgX - padL) / innerW));
         const targetT = tMin + ratio * (tMax - tMin);
 
-        let nearest = points[0];
-        let bestDiff = Math.abs(points[0].t - targetT);
-        for (let i = 1; i < points.length; i++) {
-          const diff = Math.abs(points[i].t - targetT);
-          if (diff < bestDiff) { bestDiff = diff; nearest = points[i]; }
+        let nearest = visPts[0];
+        let bestDiff = Math.abs(visPts[0].t - targetT);
+        for (let i = 1; i < visPts.length; i++) {
+          const diff = Math.abs(visPts[i].t - targetT);
+          if (diff < bestDiff) { bestDiff = diff; nearest = visPts[i]; }
         }
-        const cx = xOf(nearest.t);
+        const cx = Math.max(padL, Math.min(W - padR, xOf(nearest.t)));
         crossEl.setAttribute("x1", cx.toFixed(1));
         crossEl.setAttribute("x2", cx.toFixed(1));
         crossEl.setAttribute("visibility", "visible");
@@ -586,14 +771,93 @@
         tipEl.style.left = Math.max(6, Math.min(rect.width - tipW - 6, pxX - tipW / 2)) + "px";
         tipEl.style.top = "8px";
       };
-      const handleLeave = () => {
+
+      const hideTip = () => {
         crossEl.setAttribute("visibility", "hidden");
         tipEl.style.display = "none";
       };
-      hitEl.addEventListener("mousemove", handleMove);
-      hitEl.addEventListener("touchmove", handleMove, { passive: true });
-      hitEl.addEventListener("mouseleave", handleLeave);
-      hitEl.addEventListener("touchend", handleLeave);
+
+      // Desktop mouse wheel zoom centered on cursor
+      hitEl.addEventListener("wheel", (ev) => {
+        ev.preventDefault();
+        const rect = svgEl.getBoundingClientRect();
+        const svgX = ((ev.clientX - rect.left) / rect.width) * W;
+        const ratio = Math.max(0, Math.min(1, (svgX - padL) / innerW));
+        zoomChart(ev.deltaY < 0 ? 0.78 : 1.28, ratio);
+      }, { passive: false });
+
+      // Desktop drag pan
+      hitEl.addEventListener("mousedown", (ev) => {
+        if (!isZoomed) return;
+        const rect = svgEl.getBoundingClientRect();
+        dragState.active = true;
+        dragState.startX = ev.clientX;
+        dragState.startT = tMin;
+        dragState.endT = tMax;
+        dragState.fullMin = fullMin;
+        dragState.fullMax = fullMax;
+        dragState.svgWidth = rect.width;
+        dragState.innerW = innerW;
+        svgEl.style.cursor = "grabbing";
+        hideTip();
+      });
+
+      hitEl.addEventListener("mousemove", (ev) => { if (!dragState.active) showTipAt(ev.clientX); });
+      hitEl.addEventListener("mouseleave", () => { if (!dragState.active) hideTip(); });
+
+      // Touch: 2-finger pinch zoom, 1-finger pan (when zoomed) or scrub tooltip
+      hitEl.addEventListener("touchstart", (ev) => {
+        if (ev.touches.length === 2) {
+          pinchDist = Math.abs(ev.touches[0].clientX - ev.touches[1].clientX) || 1;
+          pinchStartSpan = tMax - tMin;
+          const midX = (ev.touches[0].clientX + ev.touches[1].clientX) / 2;
+          const rect = svgEl.getBoundingClientRect();
+          const svgX = ((midX - rect.left) / rect.width) * W;
+          pinchAnchorRatio = Math.max(0, Math.min(1, (svgX - padL) / innerW));
+          pinchAnchorT = tMin + pinchAnchorRatio * pinchStartSpan;
+          hideTip();
+        } else if (ev.touches.length === 1 && isZoomed) {
+          dragging = true;
+          dragStartX = ev.touches[0].clientX;
+          dragStartT = tMin;
+          dragEndT = tMax;
+        } else if (ev.touches.length === 1) {
+          showTipAt(ev.touches[0].clientX);
+        }
+      }, { passive: true });
+
+      hitEl.addEventListener("touchmove", (ev) => {
+        if (ev.touches.length === 2 && pinchDist !== null) {
+          ev.preventDefault();
+          const curDist = Math.abs(ev.touches[0].clientX - ev.touches[1].clientX) || 1;
+          const scale = pinchDist / curDist;
+          const newSpan = Math.max(15 * 60000, Math.min(fullMax - fullMin, pinchStartSpan * scale));
+          chartView.tStart = pinchAnchorT - newSpan * pinchAnchorRatio;
+          chartView.tEnd = chartView.tStart + newSpan;
+          chartView.preset = newSpan >= (fullMax - fullMin) * 0.999 ? "all" : "custom";
+          updatePresetButtons();
+          clampChartView(fullMin, fullMax);
+          renderEquityChart(lastSeriesData);
+        } else if (ev.touches.length === 1 && dragging && isZoomed) {
+          ev.preventDefault();
+          const rect = svgEl.getBoundingClientRect();
+          const dxRatio = (ev.touches[0].clientX - dragStartX) / Math.max(1, rect.width * (innerW / W));
+          const shift = -dxRatio * (dragEndT - dragStartT);
+          chartView.tStart = dragStartT + shift;
+          chartView.tEnd = dragEndT + shift;
+          chartView.preset = "custom";
+          updatePresetButtons();
+          clampChartView(fullMin, fullMax);
+          renderEquityChart(lastSeriesData);
+        } else if (ev.touches.length === 1) {
+          showTipAt(ev.touches[0].clientX);
+        }
+      }, { passive: false });
+
+      hitEl.addEventListener("touchend", () => {
+        pinchDist = null;
+        dragging = false;
+      });
     }
 
     function computeBotMetrics(s, tickerPrice, isFutures) {
